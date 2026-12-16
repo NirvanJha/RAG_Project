@@ -1,0 +1,39 @@
+name: 8hr-MARATHON tests
+
+on:
+  pull_request:
+    paths:
+      - "8hr-MARATHON/**"
+      - ".github/workflows/8hr-marathon-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "8hr-MARATHON/**"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: 8hr-MARATHON
+    env:
+      # Unit tests make no network calls; silence logfire's "not configured" warning.
+      LOGFIRE_IGNORE_NO_CONFIG: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install test dependencies
+        # Only what the unit tests import: the full app stack (torch, NeMo, etc.)
+        # is not needed and would make CI slow.
+        run: pip install pytest httpx fastapi "pydantic>=2" python-dotenv logfire
+      - name: Compile all modules
+        run: python -m compileall -q app ui evals tests
+      - name: Run unit tests
+        run: python -m pytest tests -q
