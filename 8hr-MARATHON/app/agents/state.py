@@ -10,6 +10,9 @@ class AgentState(TypedDict, total=False):
     documents: List[str]
     # Structured retrieval hits: {id, source, content, score, rerank_score, ...}
     citations: List[dict]
+    # All vector-search hits before reranking: {source, chunk_index, score}
+    candidates: List[dict]
+    retrieval_timings: dict
     plan: List[str]
     status: str
     final_answer: str

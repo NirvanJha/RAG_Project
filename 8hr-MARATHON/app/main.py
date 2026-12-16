@@ -10,12 +10,14 @@ load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 
 # Now safe to import app modules - logfire is already active
+import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.agents.graph import rag_agent
@@ -38,6 +40,13 @@ async def lifespan(_: FastAPI):
         # GUARDRAILS_FAIL_CLOSED, /query refuses traffic instead of skipping the gate.
         logfire.error(f"❌ Guardrails failed to initialise: {e}")
     yield
+
+
+UI_FILE = Path(__file__).parent / "static" / "index.html"
+
+
+def _ms(start: float) -> int:
+    return round((time.perf_counter() - start) * 1000)
 
 
 # Initialize FastAPI
@@ -68,6 +77,12 @@ def _error_body(q: str, thread_id: str, answer: str, status_text: str) -> dict:
 @app.get("/")
 def home():
     return {"message": "Enterprise LangGraph RAG API is live."}
+
+
+@app.get("/ui", include_in_schema=False)
+def pipeline_ui():
+    """Pipeline visualiser: ask a question and watch each RAG stage run."""
+    return FileResponse(UI_FILE, media_type="text/html")
 
 
 @app.get("/healthz")
@@ -114,6 +129,8 @@ def query(request: QueryRequest):
         "current_query": q,
         "documents": [],
         "citations": [],
+        "candidates": [],
+        "retrieval_timings": {},
         "plan": ["Start"],
         "status": "Initializing Graph..."
     }
@@ -123,7 +140,10 @@ def query(request: QueryRequest):
 
     try:
         # Gate 1: NeMo Guardrails — blocks off-topic, jailbreaks, and handles dialog
+        trace: list[dict] = []
+        t0 = time.perf_counter()
         rail_fired, rail_response = guard(q)
+        trace.append({"step": "guardrails", "ms": _ms(t0), "outcome": "blocked" if rail_fired else "passed"})
         if rail_fired:
             logfire.info("🛡️ Request blocked by guardrails", thread_id=thread_id)
             return {
@@ -134,11 +154,30 @@ def query(request: QueryRequest):
                 "status": "Blocked by guardrails.",
                 "sources": [],
                 "citations": [],
+                "candidates": [],
+                "trace": trace,
             }
 
         # Gate 2: LangGraph RAG pipeline
         # Run the graph synchronously to preserve Logfire context variables
-        final_output = rag_agent.invoke(initial_state, config=config)
+        # stream_mode="updates" yields once per finished node, which lets us time each one.
+        t_node = time.perf_counter()
+        for update in rag_agent.stream(initial_state, config=config, stream_mode="updates"):
+            for node, values in update.items():
+                values = values or {}
+                entry = {"step": node, "ms": _ms(t_node)}
+                if node == "planner":
+                    entry["outcome"] = "conversational" if values.get("current_query") == "CONVERSATIONAL" else "search"
+                    entry["query"] = values.get("current_query")
+                elif node == "retriever":
+                    entry.update(values.get("retrieval_timings") or {})
+                    entry["candidates"] = len(values.get("candidates") or [])
+                    entry["kept"] = len(values.get("citations") or [])
+                elif node == "responder":
+                    entry["outcome"] = "cache_hit" if "Cache: Hit ⚡" in (values.get("plan") or []) else "generated"
+                trace.append(entry)
+            t_node = time.perf_counter()
+        final_output = rag_agent.get_state(config).values
 
         citations = [
             {
@@ -146,6 +185,8 @@ def query(request: QueryRequest):
                 "source": c.get("source"),
                 "chunk_index": c.get("chunk_index"),
                 "score": c.get("rerank_score", c.get("score")),
+                "vector_score": c.get("score"),
+                "content": c.get("content"),
             }
             for c in final_output.get("citations", [])
         ]
@@ -157,6 +198,8 @@ def query(request: QueryRequest):
             "status": final_output.get("status"),
             "sources": final_output.get("documents", []),
             "citations": citations,
+            "candidates": final_output.get("candidates", []),
+            "trace": trace,
         }
     except (GuardrailsUnavailable, RetrievalError) as e:
         logfire.error(f"❌ Dependency unavailable: {e}", thread_id=thread_id)

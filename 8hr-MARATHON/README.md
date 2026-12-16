@@ -19,6 +19,7 @@ A production-grade, enterprise-level RAG system built with **LangGraph**, **Port
 
 See [PRODUCTION_ROADMAP.md](PRODUCTION_ROADMAP.md) for what has been hardened and what remains for an enterprise deployment.
 
+- `GET /ui` — **pipeline visualiser**: ask a question and watch guardrails → planner → vector search → rerank → answer, with per-stage timings, all 15 candidates vs the 5 kept, and clickable `[n]` citations. Opened without a backend it replays demo traces.
 - `GET /healthz` — liveness, `GET /readyz` — readiness (Qdrant + guardrails)
 - Set `RAG_API_KEY` and send it as the `X-API-Key` header on `/query`
 - `/query` now also returns `thread_id` and `citations` (`[n]` in the answer = `citations[n-1]`)
