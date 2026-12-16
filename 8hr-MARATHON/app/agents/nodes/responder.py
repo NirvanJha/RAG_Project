@@ -1,5 +1,14 @@
 import logfire
 from app.agents.state import AgentState
+from app.agents.prompts import (
+    CONVERSATIONAL,
+    CONVERSATIONAL_SYSTEM_PROMPT,
+    NO_CONTEXT_ANSWER,
+    RAG_SYSTEM_PROMPT,
+    build_context,
+    format_history,
+)
+from app.config import settings
 from app.gateway import portkey_client, extract_cache_status
 
 
@@ -10,56 +19,48 @@ def generate_node(state: AgentState):
     x-portkey-cache-status response header and surface Cache: Hit in the UI.
     """
     query = state["current_query"]
-
-    history_str = ""
-    for msg in state["messages"][:-1]:
-        role = "User" if msg["role"] == "user" else "Assistant"
-        history_str += f"{role}: {msg['content']}\n"
-
+    history_str = format_history(state["messages"], settings.MAX_HISTORY_MESSAGES)
     user_msg = state["messages"][-1]["content"] if state["messages"] else ""
 
-    if query == "CONVERSATIONAL":
+    if query == CONVERSATIONAL:
         logfire.info("Generating conversational response using memory.")
-        prompt = f"""
-        You are a friendly and helpful Enterprise AI Assistant.
-        Answer the user's latest message using the CONVERSATION HISTORY below.
-
-        CONVERSATION HISTORY:
-        {history_str}
-
-        LATEST MESSAGE:
-        "{user_msg}"
-        """
+        used_citations: list[dict] = []
+        messages = [
+            {"role": "system", "content": CONVERSATIONAL_SYSTEM_PROMPT},
+            {"role": "user", "content": f"CONVERSATION HISTORY:\n{history_str or '(none)'}\n\nLATEST MESSAGE:\n{user_msg}"},
+        ]
     else:
+        citations = state.get("citations") or []
+        if not citations:
+            # Nothing relevant retrieved: refuse rather than let the model hallucinate.
+            logfire.warning("No context retrieved — returning grounded refusal.")
+            return {
+                "final_answer": NO_CONTEXT_ANSWER,
+                "citations": [],
+                "status": "No relevant context found.",
+                "plan": state["plan"] + ["Answer: Refused (no context)"],
+                "messages": [{"role": "assistant", "content": NO_CONTEXT_ANSWER}],
+            }
+
         logfire.info("Generating technical RAG response.")
-        max_context_chars = 25000
-        full_context = ""
-
-        for doc in state["documents"]:
-            if len(full_context) + len(doc) < max_context_chars:
-                full_context += doc + "\n\n"
-            else:
-                logfire.warning("Context truncated to fit Groq TPM limits.")
-                break
-
-        prompt = f"""
-        You are a Senior Technical Architect.
-        Answer the question using the TECHNICAL CONTEXT provided.
-
-        TECHNICAL CONTEXT:
-        {full_context}
-
-        CONVERSATION HISTORY:
-        {history_str}
-
-        USER QUESTION:
-        "{user_msg}"
-        """
+        context_block, used_citations = build_context(citations, settings.MAX_CONTEXT_CHARS)
+        if len(used_citations) < len(citations):
+            logfire.warning(
+                f"Context truncated to {len(used_citations)}/{len(citations)} chunks to fit MAX_CONTEXT_CHARS."
+            )
+        messages = [
+            {"role": "system", "content": RAG_SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"{context_block}\n\n"
+                f"CONVERSATION HISTORY:\n{history_str or '(none)'}\n\n"
+                f"USER QUESTION:\n{user_msg}"
+            )},
+        ]
 
     with logfire.span("✍️ LLM Synthesis"):
         try:
             response = portkey_client.chat.completions.create(
-                messages=[{"role": "user", "content": prompt}],
+                messages=messages,
                 temperature=0.1
             )
             content = response.choices[0].message.content
@@ -77,6 +78,7 @@ def generate_node(state: AgentState):
 
             return {
                 "final_answer": content,
+                "citations": used_citations,
                 "status": status,
                 "plan": plan_update,
                 "messages": [{"role": "assistant", "content": content}]
@@ -84,4 +86,4 @@ def generate_node(state: AgentState):
 
         except Exception as e:
             logfire.error(f"LLM Generation failed: {e}")
-            raise e
+            raise

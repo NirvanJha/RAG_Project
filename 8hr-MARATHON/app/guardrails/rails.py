@@ -9,6 +9,14 @@ from app.guardrails.colang_rules import COLANG_CONTENT, YAML_CONTENT, RAIL_INDIC
 _rails: LLMRails | None = None
 
 
+class GuardrailsUnavailable(RuntimeError):
+    """Raised when the safety gate cannot run and GUARDRAILS_FAIL_CLOSED is on."""
+
+
+def is_ready() -> bool:
+    return _rails is not None
+
+
 def initialize_rails() -> None:
     """
     Build the NeMo LLMRails singleton at app startup.
@@ -44,7 +52,9 @@ def guard(message: str) -> tuple[bool, str | None]:
         (False, None)          — message is clean; proceed to LangGraph.
     """
     if _rails is None:
-        logfire.warning("⚠️ Guardrails not initialised — skipping gate.")
+        if settings.GUARDRAILS_FAIL_CLOSED:
+            raise GuardrailsUnavailable("Guardrails are not initialised.")
+        logfire.warning("⚠️ Guardrails not initialised — skipping gate (fail-open).")
         return False, None
 
     with logfire.span("🛡️ Guardrails Check"):
@@ -56,7 +66,8 @@ def guard(message: str) -> tuple[bool, str | None]:
         fired = any(indicator in content for indicator in RAIL_INDICATORS)
 
         if fired:
-            logfire.info(f"🛡️ Guardrails fired | query='{message[:80]}'")
+            # Don't ship raw user text to the tracing backend (PII); log size only.
+            logfire.info("🛡️ Guardrails fired", query_chars=len(message))
             return True, content
 
         logfire.info("✅ Guardrails passed.")

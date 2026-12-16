@@ -76,7 +76,8 @@ if prompt := st.chat_input("Ask about your documentation..."):
                     with logfire.span("📡 Calling RAG Backend"):
                         url = f"{base_url}/query"
                         payload = {"q": prompt, "thread_id": st.session_state.session_id}
-                        response = requests.post(url, json=payload, timeout=60)
+                        api_key = st.secrets.get("RAG_API_KEY", os.getenv("RAG_API_KEY", ""))
+                        response = requests.post(url, json=payload, headers={"X-API-Key": api_key}, timeout=60)
 
                         if response.status_code != 200:
                             st.error(f"Backend Error: {response.status_code} - {response.text}")

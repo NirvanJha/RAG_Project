@@ -1,0 +1,4 @@
+# Test-only dependencies. Unit tests need no API keys or network access.
+-r requirements-prod.txt
+pytest>=8
+httpx>=0.27

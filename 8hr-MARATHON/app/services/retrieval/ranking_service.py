@@ -23,45 +23,45 @@ def _get_ranker() -> Ranker:
 
 
 
-def rerank_documents(query: str, documents: list[str], top_n: int = 5) -> list[str]:
+def rerank_results(query: str, results: list[dict], top_n: int = 5) -> list[dict]:
     """
-    Refines retrieval results by re-scoring documents against the query semantically.
-    
-    Why FlashRank? 
+    Re-scores retrieval hits with a local cross-encoder and returns the top_n,
+    preserving each hit's metadata (source, chunk_index, vector score) so the API
+    can return real citations instead of anonymous text.
+
+    Why FlashRank?
     Standard vector search (Cosine Similarity) is fast but mathematically "fuzzy."
-    FlashRank uses a Cross-Encoder approach which is much more precise but usually slow.
-    FlashRank solves this by using highly optimized, quantized ONNX models locally.
+    A cross-encoder reads query and passage together and is far more precise;
+    FlashRank makes that cheap with quantized ONNX models running locally.
     """
-    if not documents:
+    if not results:
         return []
 
     start_time = time.time()
-    logfire.info(f"📡 [Reranker] Sending {len(documents)} docs to FlashRank Cross-Encoder...")
+    logfire.info(f"📡 [Reranker] Sending {len(results)} docs to FlashRank Cross-Encoder...")
 
     try:
         ranker = _get_ranker()
-        
-        # FlashRank expects a list of dictionaries with 'id' and 'text'
-        passages = [
-            {"id": i, "text": doc}
-            for i, doc in enumerate(documents)
+        passages = [{"id": i, "text": r["content"]} for i, r in enumerate(results)]
+        ranked = ranker.rerank(RerankRequest(query=query, passages=passages))
+
+        reranked = [
+            {**results[r["id"]], "rerank_score": float(r["score"])}
+            for r in ranked[:top_n]
         ]
 
-        request = RerankRequest(query=query, passages=passages)
-        results = ranker.rerank(request)
-        
-        # Results are returned sorted by highest semantic score first
-        reranked_docs = []
-        for res in results[:top_n]:
-            reranked_docs.append(res['text'])
-
         duration = time.time() - start_time
-        top_score = results[0]['score'] if results else 'N/A'
+        top_score = ranked[0]["score"] if ranked else "N/A"
         logfire.info(f"✅ [Reranker] Done in {duration:.2f}s. Top semantic score: {top_score}")
-        
-        return reranked_docs
+        return reranked
 
     except Exception as e:
         logfire.error(f"❌ [Reranker] Semantic Reranking Failed: {e}")
-        # Fallback to the original Qdrant order to ensure the user still gets an answer
-        return documents[:top_n]
+        # Fall back to vector-search order so the user still gets an answer.
+        return results[:top_n]
+
+
+def rerank_documents(query: str, documents: list[str], top_n: int = 5) -> list[str]:
+    """Backward-compatible text-only wrapper around rerank_results."""
+    hits = [{"content": d} for d in documents]
+    return [h["content"] for h in rerank_results(query, hits, top_n)]

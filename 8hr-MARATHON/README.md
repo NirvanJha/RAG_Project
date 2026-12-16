@@ -15,6 +15,17 @@ A production-grade, enterprise-level RAG system built with **LangGraph**, **Port
 
 ---
 
+## Production Readiness
+
+See [PRODUCTION_ROADMAP.md](PRODUCTION_ROADMAP.md) for what has been hardened and what remains for an enterprise deployment.
+
+- `GET /healthz` — liveness, `GET /readyz` — readiness (Qdrant + guardrails)
+- Set `RAG_API_KEY` and send it as the `X-API-Key` header on `/query`
+- `/query` now also returns `thread_id` and `citations` (`[n]` in the answer = `citations[n-1]`)
+- Run unit tests (no API keys needed): `pip install pytest httpx` then `pytest tests`
+
+---
+
 ## Agent Intelligence Flow
 
 ```mermaid
